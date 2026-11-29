@@ -18,6 +18,11 @@ let RATES: [String: (input: Double, output: Double, read: Double)] = [
     "claude-haiku-4-5": (1, 5, 0.10),
 ]
 
+/// Version of the stored daily totals. Bump it with any change that would alter days already on disk
+/// (a counting rule, a corrected price, a model that was priced as an estimate before): a bump
+/// discards the stored days and the next refresh rescans them.
+let STATS_VERSION = 1
+
 /// Strips a Bedrock `us.anthropic.` prefix, a Vertex `@date` and a `-YYYYMMDD` suffix. The lookahead
 /// keeps `claude-opus-5-20260101` from becoming `claude-opus-5-20`.
 func canonicalModel(_ model: String) -> String {
