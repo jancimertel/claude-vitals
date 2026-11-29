@@ -328,9 +328,12 @@ func parseStamp(_ ts: String) -> Date? {
     try? Date(ts, strategy: .iso8601.year().month().day().time(includingFractionalSeconds: true))
 }
 
-/// `yyyy-MM-dd` in the given calendar's zone, so a day is the user's local day.
+/// `yyyy-MM-dd` in the given calendar's zone, so a day is the user's local day. Always Gregorian:
+/// the region's calendar (Japanese, Buddhist) would otherwise change the year.
 func dayKey(_ date: Date, _ calendar: Calendar) -> String {
-    let c = calendar.dateComponents([.year, .month, .day], from: date)
+    var g = Calendar(identifier: .gregorian)
+    g.timeZone = calendar.timeZone
+    let c = g.dateComponents([.year, .month, .day], from: date)
     return String(format: "%04d-%02d-%02d", c.year ?? 0, c.month ?? 0, c.day ?? 0)
 }
 
