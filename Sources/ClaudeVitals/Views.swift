@@ -270,6 +270,8 @@ struct StatsRowView: View {
                         RoundedRectangle(cornerRadius: 1)
                             .fill(cost > 0 ? Theme.accent : Theme.hairline)
                             .frame(width: 4, height: cost > 0 ? max(2, 14 * cost / peak) : 2)
+                            .frame(width: 4, height: 14, alignment: .bottom)      // easier to hover than a 2pt bar
+                            .contentShape(Rectangle())
                             .help("\(d.date.formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated))): "
                                   + "\(human(d.totals.inTok + d.totals.outTok)) tok, "
                                   + usd(cost, estimated: d.totals.estimated))
