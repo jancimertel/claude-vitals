@@ -170,11 +170,11 @@ struct Entry {
         check("ringUsesCompactBoundary", rb.ctx == 23336 && rb.limit == 1_000_000 && rb.model == "claude-opus-4-8")
         check("ringIgnoresOlderBoundary", ctxOf([boundary, real]).ctx == 300010)
         check("ringIgnoresBoundaryWithoutPostTokens", ctxOf([real, bareBoundary]).ctx == 300010)
-        func effortOf(_ ls: [String]) -> Effort {
+        func effortOf(_ ls: [String], calendar: Calendar = .current) -> Effort {
             let f = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).jsonl")
             try? Data((ls.joined(separator: "\n") + "\n").utf8).write(to: f)
             defer { try? FileManager.default.removeItem(at: f) }
-            return TranscriptParser().effort(path: f.path)
+            return TranscriptParser(calendar: calendar).effort(path: f.path)
         }
         let sonnet = #"{"type":"assistant","message":{"model":"claude-sonnet-4-6","stop_reason":"end_turn","usage":{"input_tokens":1000000,"output_tokens":0}}}"#
         let eff = effortOf([sonnet, synth])
@@ -207,6 +207,31 @@ struct Entry {
         check("costUsGeoAdds10Pct", near(us.cost, 4.4))
         let oddUsage = effortOf([#"{"type":"assistant","message":{"id":"o","model":"claude-opus-5-5","usage":{"input_tokens":1000000,"speed":1,"cache_creation":"x"}}}"#])
         check("usageToleratesOddShapes", oddUsage.inTok == 1_000_000 && near(oddUsage.cost, 4))
+
+        // 7-day stats: a fixed zone and fixed stamps, so the checks do not depend on this machine.
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(identifier: "Europe/Bratislava")!   // UTC+1 in November: local midnight is 23:00Z
+        func usageLine(_ id: String, _ ts: String?, out: Int) -> String {
+            let stamp = ts.map { #""timestamp":"\#($0)","# } ?? ""
+            return #"{"type":"assistant","uuid":"\#(UUID().uuidString)",\#(stamp)"message":{"id":"\#(id)","model":"claude-opus-5-5","usage":{"output_tokens":\#(out)}}}"#
+        }
+        check("dayKeyIsLocalDay", dayKey(parseStamp("2026-11-28T22:59:59.000Z")!, cal) == "2026-11-28"
+              && dayKey(parseStamp("2026-11-28T23:00:00.000Z")!, cal) == "2026-11-29" && parseStamp("soon") == nil)
+        let midnight = effortOf([usageLine("a", "2026-11-28T22:59:59.000Z", out: 1_000_000),
+                                 usageLine("b", "2026-11-28T23:00:00.000Z", out: 2_000_000)], calendar: cal)
+        check("daysSplitAtLocalMidnight", midnight.days["2026-11-28"]?.outTok == 1_000_000
+              && midnight.days["2026-11-29"]?.outTok == 2_000_000 && near(midnight.days["2026-11-29"]?.cost ?? 0, 40))
+        let replayed = effortOf([usageLine("a", "2026-11-27T10:00:00.000Z", out: 1_000_000),
+                                 usageLine("a", "2026-11-28T10:00:00.000Z", out: 1_000_000)], calendar: cal)
+        check("daysCountIdOnceOnFirstDay", replayed.days.count == 1 && replayed.days["2026-11-27"]?.outTok == 1_000_000)
+        let unstamped = effortOf([usageLine("a", nil, out: 1_000_000)], calendar: cal)
+        check("daysSkipUnstampedLine", unstamped.outTok == 1_000_000 && unstamped.days.isEmpty)
+        let daySum = midnight.days.values.reduce(into: DayTotals()) { $0.add($1) }
+        check("daysSumMatchesEffort", daySum.outTok == midnight.outTok && near(daySum.cost, midnight.cost))
+        check("readReportsFailure", !TranscriptParser().read(path: "/nonexistent/x.jsonl").ok)
+        // Guards any later byte-level skip of non-assistant lines: JSON written with spaces still counts.
+        let spaced = #"{"type": "assistant", "timestamp": "2026-11-28T10:00:00.000Z", "message": {"id": "s", "model": "claude-opus-5-5", "usage": {"output_tokens": 1000000}}}"#
+        check("spacedJsonStillCounts", effortOf([spaced]).outTok == 1_000_000)
 
         // Untimestamped bookkeeping appended after a finished turn is not activity.
         func linesOf(_ ls: [String]) -> [Line] { parseLines(Data(ls.joined(separator: "\n").utf8), dropFirstPartial: false) }

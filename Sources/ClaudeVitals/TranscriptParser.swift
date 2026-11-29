@@ -45,10 +45,16 @@ func messageCost(model: String, usage u: Usage) -> (usd: Double, estimated: Bool
 /// Must live inside the Collector actor (one instance, reused across refreshes).
 final class TranscriptParser {
     private var cache: [String: Effort] = [:]
+    let calendar: Calendar
+
+    init(calendar: Calendar = .current) { self.calendar = calendar }
 
     func prune(keep: Set<String>) { cache = cache.filter { keep.contains($0.key) } }
 
-    func effort(path: String) -> Effort {
+    func effort(path: String) -> Effort { read(path: path).effort }
+
+    /// `ok` is false when the file could not be opened or read; nothing is cached then, so the next call retries.
+    func read(path: String) -> (effort: Effort, ok: Bool) {
         let size = fileSize(path)
         let m = mtime(path) ?? .distantPast
         var e = cache[path] ?? .zero
@@ -56,18 +62,20 @@ final class TranscriptParser {
         // Unchanged since last parse (covers the idle steady state): no new bytes AND not replaced.
         // Returns without opening the file. Gate on size==offset (not >=) so a same-mtime append is
         // never missed; gate on mtime so a same-size replacement is never served stale.
-        if e.parsed, size == e.offset, m <= e.mtime { return e }
+        if e.parsed, size == e.offset, m <= e.mtime { return (e, true) }
 
         // Past the gate the file genuinely changed. If it didn't grow beyond our offset it was
         // replaced/truncated (rotation, mid-file edit) -> full rescan from scratch.
         if size <= e.offset { e = .zero }
 
-        if let fh = FileHandle(forReadingAtPath: path) {
+        guard let fh = FileHandle(forReadingAtPath: path) else { return (e, false) }
+        do {
             defer { try? fh.close() }
             // On seek failure (truncated/locked between stat and open) fall back to a full rescan.
             do { try fh.seek(toOffset: UInt64(e.offset)) }
             catch { e = .zero; try? fh.seek(toOffset: 0) }
-            let data = (try? fh.readToEnd()) ?? Data()
+            let data: Data
+            do { data = try fh.readToEnd() ?? Data() } catch { return (e, false) }
             if let lastNL = data.lastIndex(of: UInt8(ascii: "\n")) {
                 let consumed = lastNL + 1                       // fresh Data -> startIndex 0
                 let complete = Data(data.prefix(consumed))
@@ -77,6 +85,8 @@ final class TranscriptParser {
                     if let u = l.uuid, !e.seenLines.insert(u).inserted { continue }   // a replayed line counts nothing twice
                     if let model = msg.model { e.model = model }
                     if let content = msg.content { e.tools += content.filter { $0.type == "tool_use" }.count }
+                    // ponytail: first-line counting undercounts sub-agent output written before 2026-11-04 (partial usage
+                    // comes first); dedupe is per file, so a session copied into a new file counts twice.
                     // In main transcripts each split line repeats the message's full usage, so only the first line
                     // of an id counts. Sub-agent transcripts write a partial usage first: take the last if they are ever priced.
                     if let id = msg.id, !e.seen.insert(id).inserted { continue }
@@ -84,7 +94,15 @@ final class TranscriptParser {
                     e.outTok += msg.usage?.output_tokens ?? 0
                     e.cw += msg.usage?.cache_creation_input_tokens ?? 0
                     e.cr += msg.usage?.cache_read_input_tokens ?? 0
-                    if let u = msg.usage { let c = messageCost(model: e.model, usage: u); e.cost += c.usd; if c.estimated { e.estimated = true } }
+                    if let u = msg.usage {
+                        let c = messageCost(model: e.model, usage: u); e.cost += c.usd; if c.estimated { e.estimated = true }
+                        if let ts = l.timestamp, let d = parseStamp(ts) {
+                            e.days[dayKey(d, calendar), default: DayTotals()].add(DayTotals(
+                                inTok: u.input_tokens ?? 0, outTok: u.output_tokens ?? 0,
+                                cw: u.cache_creation_input_tokens ?? 0, cr: u.cache_read_input_tokens ?? 0,
+                                cost: c.usd, estimated: c.estimated))
+                        }
+                    }
                     if msg.stop_reason == "end_turn" { e.turns += 1 }
                 }
                 e.offset += consumed
@@ -94,6 +112,6 @@ final class TranscriptParser {
         e.mtime = m
         e.parsed = true
         cache[path] = e
-        return e
+        return (e, true)
     }
 }

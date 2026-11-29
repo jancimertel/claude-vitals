@@ -121,6 +121,18 @@ enum Dot: String, Sendable, Equatable {
 }
 
 /// Incrementally accumulated effort for a single transcript (byte-offset cached).
+/// What one transcript counted on one local day. Keys match the stats file.
+struct DayTotals: Codable, Sendable, Equatable {
+    var inTok = 0, outTok = 0, cw = 0, cr = 0
+    var cost = 0.0
+    var estimated = false
+    enum CodingKeys: String, CodingKey { case inTok = "in", outTok = "out", cw, cr, cost, estimated = "est" }
+    mutating func add(_ o: DayTotals) {
+        inTok += o.inTok; outTok += o.outTok; cw += o.cw; cr += o.cr; cost += o.cost
+        estimated = estimated || o.estimated
+    }
+}
+
 struct Effort: Sendable {
     var offset = 0
     var inTok = 0, outTok = 0, cw = 0, cr = 0
@@ -131,6 +143,7 @@ struct Effort: Sendable {
     var seenLines: Set<String> = []  // line uuids
     var cost = 0.0
     var estimated = false            // some message used a model missing from RATES
+    var days: [String: DayTotals] = [:]   // day key -> what this file counted that local day
     var mtime: Date = .distantPast   // change-detection signature with offset
     var parsed = false               // false until first read, so the cache gate is skipped initially
     static let zero = Effort()
