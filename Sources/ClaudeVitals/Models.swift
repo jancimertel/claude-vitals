@@ -120,7 +120,6 @@ enum Dot: String, Sendable, Equatable {
     var isRunning: Bool { self == .runningModel || self == .runningTool || self == .compacting }
 }
 
-/// Incrementally accumulated effort for a single transcript (byte-offset cached).
 /// What one transcript counted on one local day. Keys match the stats file.
 struct DayTotals: Codable, Sendable, Equatable {
     var inTok = 0, outTok = 0, cw = 0, cr = 0
@@ -133,6 +132,7 @@ struct DayTotals: Codable, Sendable, Equatable {
     }
 }
 
+/// Incrementally accumulated effort for a single transcript (byte-offset cached).
 struct Effort: Sendable {
     var offset = 0
     var inTok = 0, outTok = 0, cw = 0, cr = 0

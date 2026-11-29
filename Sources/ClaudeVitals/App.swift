@@ -35,7 +35,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     /// Right-click (or control-click) on the menu-bar icon shows a menu (which usage window
-    /// the ring shows, its time mark, Launch at Login, Quit) instead of opening the popover. MenuBarExtra has no API
+    /// the ring shows, its time mark, the 7-day stats row, Launch at Login, Quit) instead of opening the popover. MenuBarExtra has no API
     /// for this, so a local event monitor catches the click before the status-bar button sees it.
     private func installContextMenu() {
         rightClickMonitor = NSEvent.addLocalMonitorForEvents(matching: [.rightMouseDown, .leftMouseDown]) { event in

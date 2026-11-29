@@ -14,6 +14,7 @@ only). **No network, no API, no Apple Developer account.**
 cd claude-vitals
 swift run                # menu-bar app
 swift run ClaudeVitals --dump   # headless: print the snapshot and exit (data-layer test)
+swift run ClaudeVitals --stats  # headless: print the last 7 days' totals and exit (never writes)
 ```
 
 **Real app (bundled — enables notifications + launch-at-login):**
@@ -124,13 +125,13 @@ Without the plugin the app falls back to watching the transcripts. Disable anyti
 
 | File | Responsibility |
 |---|---|
-| `Entry.swift` | `@main`; `--dump`/`--selfcheck` branches vs launching the GUI; sets `.accessory` (no Dock icon). |
+| `Entry.swift` | `@main`; `--dump`/`--stats`/`--selfcheck` branches vs launching the GUI; sets `.accessory` (no Dock icon). |
 | `App.swift` | `MenuBarExtra(.window)` scene + `AppDelegate`. |
 | `Models.swift` | Tolerant Codable transcript subset; `Dot`/`Block`/`Snapshot`/`Effort`. |
 | `SessionRegistry.swift` | Claude Code session registry: tolerant read, pid liveness + pid-reuse check, entry -> transcript. |
 | `Collector.swift` | Liveness (registry, pgrep/lsof fallback), candidate files, state/context/sub-agents, `buildSnapshot`, `Collector` actor. |
 | `TranscriptParser.swift` | Incremental effort cache (mtime+offset gated) + pricing. |
-| `Stats.swift` | Daily-totals file (`~/.claude-vitals/stats.json`), the 7-day refresh rule, `StatsCollector` actor, `--stats`. |
+| `Stats.swift` | Daily-totals file (`~/.claude-vitals/stats.json`), the 7-day refresh rule, `StatsCollector` actor. (`runStats`, behind `--stats`, lives in `Entry.swift`.) |
 | `Store.swift` | `@MainActor` observable store, file-watch-driven refresh loop with a backstop poll, running→waiting edge detection. |
 | `Views.swift` | Popover, header, session card, context ring, pulse dot, footer, menu-bar label. |
 | `Integrations.swift` | Notifications, chime, launch-at-login (all bundle-guarded). |
