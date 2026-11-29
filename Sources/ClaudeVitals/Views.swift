@@ -252,6 +252,58 @@ struct UsageStripView: View {
     }
 }
 
+/// One line under the usage strip: tokens and cost for the last 7 calendar days, with a bar per day.
+/// Drawn at full height with placeholders while `stats` is nil, so the popover doesn't jump.
+struct StatsRowView: View {
+    let stats: WeekStats?
+    var narrow = false
+
+    var body: some View {
+        let peak = stats?.days.map(\.totals.cost).max() ?? 0
+        HStack(spacing: 8) {
+            Text(narrow ? "7 DAYS" : "LAST 7 DAYS").font(.system(size: 9)).tracking(0.4)
+                .foregroundStyle(Theme.textTertiary).fixedSize()
+            HStack(alignment: .bottom, spacing: 2) {
+                if let stats {
+                    ForEach(stats.days) { d in
+                        let cost = d.totals.cost
+                        RoundedRectangle(cornerRadius: 1)
+                            .fill(cost > 0 ? Theme.accent : Theme.hairline)
+                            .frame(width: 4, height: cost > 0 ? max(2, 14 * cost / peak) : 2)
+                            .help("\(d.date.formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated))): "
+                                  + "\(human(d.totals.inTok + d.totals.outTok)) tok, "
+                                  + usd(cost, estimated: d.totals.estimated))
+                    }
+                } else {
+                    ForEach(0..<7, id: \.self) { _ in
+                        RoundedRectangle(cornerRadius: 1).fill(Theme.hairline).frame(width: 4, height: 2)
+                    }
+                }
+            }
+            Spacer(minLength: 6)
+            if let stats {
+                let t = stats.total
+                HStack(spacing: 8) {
+                    Text(human(t.inTok + t.outTok) + " tok")
+                    Text(usd(t.cost, estimated: t.estimated))
+                }
+                .font(.system(size: 12, weight: .semibold)).monospacedDigit()
+                .foregroundStyle(Theme.textPrimary).fixedSize()
+                .help("Last 7 calendar days, today included (not the subscription week). "
+                      + "All sessions on this Mac, sub-agents included: \(t.inTok.formatted()) in + \(t.outTok.formatted()) out, "
+                      + "plus \(t.cw.formatted()) cache written and \(t.cr.formatted()) cache read. "
+                      + "Cost at API list prices (not billed on a subscription)"
+                      + (t.estimated ? ". ~ = a model missing from the price table, priced at Opus 5.5 rates" : ""))
+            } else {
+                Text("…").font(.system(size: 12, weight: .semibold)).foregroundStyle(Theme.textTertiary)
+            }
+        }
+        .padding(.horizontal, 24)
+        .frame(height: 32)
+        .background(Theme.scrim)
+    }
+}
+
 // MARK: - Popover
 
 struct PopoverView: View {
@@ -261,7 +313,7 @@ struct PopoverView: View {
     @State private var contentSize: CGSize = .zero
 
     /// Room left for the grid under the header, usage strip and footer.
-    private var maxGridHeight: CGFloat { (NSScreen.main?.visibleFrame.height ?? 800) - 200 }
+    private var maxGridHeight: CGFloat { (NSScreen.main?.visibleFrame.height ?? 800) - 200 - (store.showStats ? 33 : 0) }
 
     private func columns(_ n: Int) -> Int { n <= 1 ? 1 : n <= 4 ? 2 : 3 }
 
@@ -275,6 +327,10 @@ struct PopoverView: View {
             if let u = store.freshUsage {
                 Divider().overlay(Theme.hairline)
                 UsageStripView(usage: u, theme: store.theme, narrow: cols == 1)
+            }
+            if store.showStats {
+                Divider().overlay(Theme.hairline)
+                StatsRowView(stats: store.stats, narrow: cols == 1)
             }
             Divider().overlay(Theme.hairline)
 

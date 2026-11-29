@@ -46,7 +46,7 @@ final class Store: ObservableObject {
     let label = MenuLabelModel()
 
     var popoverOpen = false {
-        didSet { if popoverOpen { catchUp(); refreshNow() } }
+        didSet { if popoverOpen { catchUp(); refreshNow(); statsNap?.cancel() } }
     }
 
     /// Hand the popover the latest snapshot. Also called on the click that opens it, since the
@@ -79,7 +79,21 @@ final class Store: ObservableObject {
         }
     }
 
+    /// Tokens and cost for the last 7 days; nil while the first scan runs and while the switch is off.
+    @Published private(set) var stats: WeekStats?
+
+    /// Whether the popover shows the 7-day row. Off stops the scan and the writes to stats.json.
+    @Published var showStats = UserDefaults.standard.object(forKey: "showStats") as? Bool ?? true {
+        didSet {
+            UserDefaults.standard.set(showStats, forKey: "showStats")
+            if showStats { startStats() } else { stopStats() }
+        }
+    }
+
     private let collector = Collector()
+    private let statsCollector = StatsCollector()
+    private var statsLoop: Task<Void, Never>?
+    private var statsNap: Task<Void, Never>?   // the stats loop's current sleep; opening the popover cuts it short
     private var tracker = TransitionTracker()
     private var loop: Task<Void, Never>?
     private var usageLoop: Task<Void, Never>?
@@ -94,10 +108,14 @@ final class Store: ObservableObject {
     private var nap: Task<Void, Never>?   // the poll loop's current sleep; refreshNow cuts it short
     private var dirty = false             // a refresh was asked for while a rebuild ran
 
-    init() { startLoading(); start(); startUsage(); startSocket(); startWatcher(); startSweep() }
+    init() {
+        startLoading(); start(); startUsage(); startSocket(); startWatcher(); startSweep()
+        if showStats { startStats() }
+    }
 
     isolated deinit {
         loop?.cancel(); usageLoop?.cancel(); sweepLoop?.cancel(); loadingLoop?.cancel(); socket?.stop(); watcher?.stop(); nap?.cancel()
+        statsLoop?.cancel(); statsNap?.cancel()
     }
 
     /// The menu-bar intro, until the first usage fetch returns: a gray dot grows and opens into the
@@ -191,6 +209,28 @@ final class Store: ObservableObject {
                 await nap.value
             }
         }
+    }
+
+    /// Rescans the last 7 days: every 60s while the popover is open, every 10 min otherwise (opening
+    /// it cuts the nap short). Utility priority keeps it off the cards' way.
+    private func startStats() {
+        statsLoop?.cancel(); statsNap?.cancel()
+        statsLoop = Task(priority: .utility) { [weak self] in
+            while !Task.isCancelled {
+                guard let self else { return }
+                let fresh = await self.statsCollector.refresh()
+                if !Task.isCancelled, let fresh, fresh != self.stats { self.stats = fresh }
+                let secs = self.popoverOpen ? 60 : 600
+                let nap = Task<Void, Never> { try? await Task.sleep(for: .seconds(secs)) }
+                self.statsNap = nap
+                await nap.value
+            }
+        }
+    }
+
+    private func stopStats() {
+        statsLoop?.cancel(); statsNap?.cancel()
+        stats = nil
     }
 
     /// Fetch real usage at most once per 5 min, and ONLY while Claude agents are active (no idle

@@ -27,6 +27,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func toggleTimeMark() { store.showTimeMark.toggle() }
 
+    @objc private func toggleStats() { store.showStats.toggle() }
+
     @objc private func pickMenuSource(_ sender: NSMenuItem) {
         guard let raw = sender.representedObject as? String, let source = MenuSource(rawValue: raw) else { return }
         store.menuSource = source
@@ -56,6 +58,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             mark.target = self
             mark.state = self.store.showTimeMark ? .on : .off
             mark.toolTip = "A dot on the ring where the window's time stands. Usage past the dot is ahead of pace."
+            let stats = menu.addItem(withTitle: "Show 7-Day Stats", action: #selector(self.toggleStats), keyEquivalent: "")
+            stats.target = self
+            stats.state = self.store.showStats ? .on : .off
+            stats.toolTip = "Tokens and cost for the last 7 days, kept in ~/.claude-vitals/stats.json. Off stops the scan and the writes."
             menu.addItem(.separator())
             if LaunchAtLogin.available {
                 let login = menu.addItem(withTitle: "Launch at Login", action: #selector(self.toggleLaunchAtLogin), keyEquivalent: "")
