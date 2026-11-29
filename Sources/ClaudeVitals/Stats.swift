@@ -19,13 +19,14 @@ struct WeekStats: Sendable, Equatable {
 }
 
 /// Every transcript under `root` (any depth: subagents and workflows nest) modified at or after `since`.
-/// Nil when the root is missing or a folder below it cannot be listed, so the caller knows the list is partial.
-func statsFiles(root: URL, since: Date) -> [String]? {
+/// Nil only when the root is missing. `complete` is false when a folder below it could not be listed;
+/// the files that could be listed are still returned, so one locked folder does not blank the row.
+func statsFiles(root: URL, since: Date) -> (paths: [String], complete: Bool)? {
     var isDir: ObjCBool = false
     guard FileManager.default.fileExists(atPath: root.path, isDirectory: &isDir), isDir.boolValue else { return nil }
-    var failed = false
+    var complete = true
     guard let en = FileManager.default.enumerator(at: root, includingPropertiesForKeys: [.contentModificationDateKey],
-                                                  options: [], errorHandler: { _, _ in failed = true; return true })
+                                                  options: [], errorHandler: { _, _ in complete = false; return true })
     else { return nil }
     var out: [String] = []
     for case let url as URL in en where url.pathExtension == "jsonl" {
@@ -33,7 +34,7 @@ func statsFiles(root: URL, since: Date) -> [String]? {
             out.append(url.path)
         }
     }
-    return failed ? nil : out
+    return (out, complete)
 }
 
 private struct StatsFile: Codable { let v: Int; let days: [String: DayTotals] }
@@ -68,14 +69,15 @@ func refreshStats(parser: TranscriptParser, root: URL, file: URL, now: Date, wri
 
     let files = statsFiles(root: root, since: since)
     var scan: [String: DayTotals] = [:]
-    var complete = files != nil
-    for path in files ?? [] {
+    var complete = files?.complete ?? false
+    let paths = files?.paths ?? []
+    for path in paths {
         if cancelled() { return nil }
         let r = parser.read(path: path)
         complete = complete && r.ok
         for (k, t) in r.effort.days { scan[k, default: DayTotals()].add(t) }
     }
-    parser.prune(keep: Set(files ?? []))
+    parser.prune(keep: Set(paths))
 
     var merged = stored
     if write && complete && !missing.isEmpty && now >= today.addingTimeInterval(STATS_CLOSE_GRACE) {
