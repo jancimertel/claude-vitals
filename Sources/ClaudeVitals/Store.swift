@@ -220,6 +220,7 @@ final class Store: ObservableObject {
                 guard let self else { return }
                 let fresh = await self.statsCollector.refresh()
                 if !Task.isCancelled, let fresh, fresh != self.stats { self.stats = fresh }
+                if Task.isCancelled { return }   // a replaced loop must not install a nap over the new loop's
                 let secs = self.popoverOpen ? 60 : 600
                 let nap = Task<Void, Never> { try? await Task.sleep(for: .seconds(secs)) }
                 self.statsNap = nap
