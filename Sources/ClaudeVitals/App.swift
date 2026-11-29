@@ -27,13 +27,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func toggleTimeMark() { store.showTimeMark.toggle() }
 
+    @objc private func toggleStats() { store.showStats.toggle() }
+
     @objc private func pickMenuSource(_ sender: NSMenuItem) {
         guard let raw = sender.representedObject as? String, let source = MenuSource(rawValue: raw) else { return }
         store.menuSource = source
     }
 
     /// Right-click (or control-click) on the menu-bar icon shows a menu (which usage window
-    /// the ring shows, its time mark, Launch at Login, Quit) instead of opening the popover. MenuBarExtra has no API
+    /// the ring shows, its time mark, the 7-day stats row, Launch at Login, Quit) instead of opening the popover. MenuBarExtra has no API
     /// for this, so a local event monitor catches the click before the status-bar button sees it.
     private func installContextMenu() {
         rightClickMonitor = NSEvent.addLocalMonitorForEvents(matching: [.rightMouseDown, .leftMouseDown]) { event in
@@ -56,6 +58,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             mark.target = self
             mark.state = self.store.showTimeMark ? .on : .off
             mark.toolTip = "A dot on the ring where the window's time stands. Usage past the dot is ahead of pace."
+            let stats = menu.addItem(withTitle: "Show 7-Day Stats", action: #selector(self.toggleStats), keyEquivalent: "")
+            stats.target = self
+            stats.state = self.store.showStats ? .on : .off
+            stats.toolTip = "Tokens and cost for the last 7 days, kept in ~/.claude-vitals/stats.json. Off stops the scan and the writes."
             menu.addItem(.separator())
             if LaunchAtLogin.available {
                 let login = menu.addItem(withTitle: "Launch at Login", action: #selector(self.toggleLaunchAtLogin), keyEquivalent: "")

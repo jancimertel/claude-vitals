@@ -15,6 +15,10 @@ struct Entry {
             runDump()                                         // headless data-layer test, no GUI
             return
         }
+        if CommandLine.arguments.contains("--stats") {
+            runStats()                                        // headless 7-day totals, never writes the file
+            return
+        }
         if CommandLine.arguments.contains("--selfcheck") {
             runSelfCheck()                                    // headless resolveState assertions, no GUI
             return
@@ -44,6 +48,16 @@ struct Entry {
         } else {
             print("\nusage  (unavailable - token/network)")
         }
+    }
+
+    static func runStats() {
+        guard let w = refreshStats(parser: TranscriptParser(), root: PROJ, file: STATS_FILE, now: Date(), write: false) else { return }
+        func line(_ label: String, _ t: DayTotals) -> String {
+            "\(label)  \(human(t.inTok + t.outTok)) tok  \(usd(t.cost, estimated: t.estimated))"
+                + "  cache written \(human(t.cw)) read \(human(t.cr))"
+        }
+        for d in w.days { print(line(d.key, d.totals)) }
+        print(line("last 7 days", w.total) + (w.complete ? "" : "  scan incomplete"))
     }
 
     /// resolveState is a pure function and --dump never carries hook state, so nothing else exercises
@@ -170,11 +184,11 @@ struct Entry {
         check("ringUsesCompactBoundary", rb.ctx == 23336 && rb.limit == 1_000_000 && rb.model == "claude-opus-4-8")
         check("ringIgnoresOlderBoundary", ctxOf([boundary, real]).ctx == 300010)
         check("ringIgnoresBoundaryWithoutPostTokens", ctxOf([real, bareBoundary]).ctx == 300010)
-        func effortOf(_ ls: [String]) -> Effort {
+        func effortOf(_ ls: [String], calendar: Calendar = .current) -> Effort {
             let f = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).jsonl")
             try? Data((ls.joined(separator: "\n") + "\n").utf8).write(to: f)
             defer { try? FileManager.default.removeItem(at: f) }
-            return TranscriptParser().effort(path: f.path)
+            return TranscriptParser(calendar: calendar).effort(path: f.path)
         }
         let sonnet = #"{"type":"assistant","message":{"model":"claude-sonnet-4-6","stop_reason":"end_turn","usage":{"input_tokens":1000000,"output_tokens":0}}}"#
         let eff = effortOf([sonnet, synth])
@@ -207,6 +221,33 @@ struct Entry {
         check("costUsGeoAdds10Pct", near(us.cost, 4.4))
         let oddUsage = effortOf([#"{"type":"assistant","message":{"id":"o","model":"claude-opus-5-5","usage":{"input_tokens":1000000,"speed":1,"cache_creation":"x"}}}"#])
         check("usageToleratesOddShapes", oddUsage.inTok == 1_000_000 && near(oddUsage.cost, 4))
+
+        // 7-day stats: a fixed zone and fixed stamps, so the checks do not depend on this machine.
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(identifier: "Europe/Bratislava")!   // UTC+1 in November: local midnight is 23:00Z
+        func usageLine(_ id: String, _ ts: String?, out: Int) -> String {
+            let stamp = ts.map { #""timestamp":"\#($0)","# } ?? ""
+            return #"{"type":"assistant","uuid":"\#(UUID().uuidString)",\#(stamp)"message":{"id":"\#(id)","model":"claude-opus-5-5","usage":{"output_tokens":\#(out)}}}"#
+        }
+        check("dayKeyIsLocalDay", dayKey(parseStamp("2026-11-28T22:59:59.000Z")!, cal) == "2026-11-28"
+              && dayKey(parseStamp("2026-11-28T23:00:00.000Z")!, cal) == "2026-11-29" && parseStamp("soon") == nil)
+        var japanese = Calendar(identifier: .japanese); japanese.timeZone = cal.timeZone     // a non-Gregorian region setting
+        check("dayKeyIsGregorian", dayKey(parseStamp("2026-11-28T22:59:59.000Z")!, japanese) == "2026-11-28")
+        let midnight = effortOf([usageLine("a", "2026-11-28T22:59:59.000Z", out: 1_000_000),
+                                 usageLine("b", "2026-11-28T23:00:00.000Z", out: 2_000_000)], calendar: cal)
+        check("daysSplitAtLocalMidnight", midnight.days["2026-11-28"]?.outTok == 1_000_000
+              && midnight.days["2026-11-29"]?.outTok == 2_000_000 && near(midnight.days["2026-11-29"]?.cost ?? 0, 40))
+        let replayed = effortOf([usageLine("a", "2026-11-27T10:00:00.000Z", out: 1_000_000),
+                                 usageLine("a", "2026-11-28T10:00:00.000Z", out: 1_000_000)], calendar: cal)
+        check("daysCountIdOnceOnFirstDay", replayed.days.count == 1 && replayed.days["2026-11-27"]?.outTok == 1_000_000)
+        let unstamped = effortOf([usageLine("a", nil, out: 1_000_000)], calendar: cal)
+        check("daysSkipUnstampedLine", unstamped.outTok == 1_000_000 && unstamped.days.isEmpty)
+        let daySum = midnight.days.values.reduce(into: DayTotals()) { $0.add($1) }
+        check("daysSumMatchesEffort", daySum.outTok == midnight.outTok && near(daySum.cost, midnight.cost))
+        check("readReportsFailure", !TranscriptParser().read(path: "/nonexistent/x.jsonl").ok)
+        // Guards any later byte-level skip of non-assistant lines: JSON written with spaces still counts.
+        let spaced = #"{"type": "assistant", "timestamp": "2026-11-28T10:00:00.000Z", "message": {"id": "s", "model": "claude-opus-5-5", "usage": {"output_tokens": 1000000}}}"#
+        check("spacedJsonStillCounts", effortOf([spaced]).outTok == 1_000_000)
 
         // Untimestamped bookkeeping appended after a finished turn is not activity.
         func linesOf(_ ls: [String]) -> [Line] { parseLines(Data(ls.joined(separator: "\n").utf8), dropFirstPartial: false) }
@@ -264,6 +305,85 @@ struct Entry {
         _ = liveness(cache: CollectorCache(), dir: liveDir.appendingPathComponent("absent")) { _ in scanned = true; return [:] }
         check("missingRegistryFallsBackToProcessScan", scanned)
         try? FileManager.default.removeItem(at: liveDir)
+
+        // Stats file and the refresh rule.
+        func tree(_ files: [String: [String]]) -> URL {          // relative path -> lines, under a fresh temp root
+            let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            for (rel, lines) in files {
+                let f = root.appendingPathComponent(rel)
+                try? FileManager.default.createDirectory(at: f.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try? Data((lines.joined(separator: "\n") + "\n").utf8).write(to: f)
+            }
+            return root
+        }
+        let sroot = tree(["p/s1.jsonl": [usageLine("a", "2026-11-27T10:00:00.000Z", out: 1_000_000)],
+                          "p/s1/subagents/agent-1.jsonl": [usageLine("b", "2026-11-28T10:00:00.000Z", out: 2_000_000)],
+                          "p/s1/subagents/workflows/wf_1/agent-2.jsonl": [usageLine("c", "2026-11-29T10:00:00.000Z", out: 3_000_000)],
+                          "p/notes.txt": ["x"]])
+        let sfile = sroot.appendingPathComponent("vitals/stats.json")       // its folder does not exist yet
+        let noon = parseStamp("2026-11-29T11:00:00.000Z")!                   // 12:00 local on the 29th
+        let fm = FileManager.default
+        func week(root: URL = sroot, at: Date = noon, write: Bool = true, cancelled: () -> Bool = { false }) -> WeekStats? {
+            refreshStats(parser: TranscriptParser(calendar: cal), root: root, file: sfile, now: at, write: write, cancelled: cancelled)
+        }
+        check("statsFilesFindsAllDepths", statsFiles(root: sroot, since: .distantPast)?.paths.count == 3
+              && statsFiles(root: sroot.appendingPathComponent("absent"), since: .distantPast) == nil)
+        check("statsCancelledReturnsNil", week(cancelled: { true }) == nil && !fm.fileExists(atPath: sfile.path))
+        var asked = 0                                                       // three files, so the fourth ask is the one before the save
+        check("statsCancelBeforeSaveWritesNothing",
+              week(cancelled: { asked += 1; return asked > 3 }) == nil && !fm.fileExists(atPath: sfile.path))
+        check("statsDryRunFillsButDoesNotWrite", week(write: false)?.total.outTok == 6_000_000 && !fm.fileExists(atPath: sfile.path))
+        let early = week(at: parseStamp("2026-11-28T23:05:00.000Z")!)!       // 00:05 local on the 29th
+        check("statsWaitsBeforeClosingDay", early.days[5].totals.outTok == 2_000_000 && !fm.fileExists(atPath: sfile.path))
+        let full = week()!
+        check("statsBackfillsMissingDays", full.complete
+              && full.days.map(\.key) == ["2026-11-23", "2026-11-24", "2026-11-25", "2026-11-26", "2026-11-27", "2026-11-28", "2026-11-29"]
+              && full.days.map(\.totals.outTok) == [0, 0, 0, 0, 1_000_000, 2_000_000, 3_000_000] && near(full.total.cost, 120))
+        let stored = loadStats(sfile)
+        check("statsStoresFinishedDaysOnly", stored.count == 6 && stored["2026-11-29"] == nil
+              && stored["2026-11-23"] == DayTotals() && stored["2026-11-28"]?.outTok == 2_000_000)
+        let raw = String(decoding: (try? Data(contentsOf: sfile)) ?? Data(), as: UTF8.self)
+        check("statsFileShape", raw.contains(#""v":1"#) && raw.contains(#""out":2000000"#) && raw.contains(#""est":false"#))
+        var seeded = stored; seeded["2026-11-27"]?.outTok = 9_000_000; seeded["2026-11-26"] = nil
+        check("statsKeepsStoredDayFillsMissing", saveStats(seeded, to: sfile) && week()!.days[4].totals.outTok == 9_000_000
+              && loadStats(sfile)["2026-11-27"]?.outTok == 9_000_000 && loadStats(sfile)["2026-11-26"] == DayTotals())
+        try? Data("nonsense".utf8).write(to: sfile)
+        let garbage = loadStats(sfile).isEmpty
+        try? Data(#"{"v":99,"days":{"2026-11-27":{"in":1,"out":1,"cw":1,"cr":1,"cost":1,"est":false}}}"#.utf8).write(to: sfile)
+        check("statsGarbageReadsEmpty", garbage && loadStats(sfile).isEmpty)
+        check("statsRebuildsOverGarbage", week()!.days[4].totals.outTok == 1_000_000 && loadStats(sfile).count == 6)
+        try? fm.removeItem(at: sfile)
+        let locked = sroot.appendingPathComponent("p/s1.jsonl").path
+        try? fm.setAttributes([.posixPermissions: 0], ofItemAtPath: locked)
+        let partial = week()!
+        check("statsUnreadableFileWritesNothing", !partial.complete && partial.days[5].totals.outTok == 2_000_000 && !fm.fileExists(atPath: sfile.path))
+        try? fm.setAttributes([.posixPermissions: 0o644], ofItemAtPath: locked)
+        let empty = week(root: sroot.appendingPathComponent("absent"))!
+        check("statsMissingProjectsFolder", !empty.complete && empty.days.count == 7 && empty.total == DayTotals() && !fm.fileExists(atPath: sfile.path))
+        try? fm.removeItem(at: sroot)
+        let lroot = tree(["p/a.jsonl": [usageLine("a", "2026-11-29T10:00:00.000Z", out: 1_000_000)],
+                          "p/locked/b.jsonl": [usageLine("b", "2026-11-29T10:30:00.000Z", out: 2_000_000)]])
+        let lockedDir = lroot.appendingPathComponent("p/locked")
+        try? fm.setAttributes([.posixPermissions: 0], ofItemAtPath: lockedDir.path)
+        let lweek = week(root: lroot)
+        try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: lockedDir.path)
+        check("statsUnlistableFolderKeepsToday", lweek?.days[6].totals.outTok == 1_000_000 && lweek?.complete == false
+              && !fm.fileExists(atPath: sfile.path))
+        try? fm.removeItem(at: lroot)
+        // The GUI reuses one parser: its byte-offset cache must survive midnight and an appended line.
+        let oneLine = usageLine("m1", "2026-11-28T22:30:00.000Z", out: 1_000_000)
+        let oroot = tree(["p/s.jsonl": [oneLine]])
+        let ofile = oroot.appendingPathComponent("p/s.jsonl")
+        let oneParser = TranscriptParser(calendar: cal), ostats = oroot.appendingPathComponent("vitals/stats.json")
+        _ = refreshStats(parser: oneParser, root: oroot, file: ostats, now: parseStamp("2026-11-28T22:30:00.000Z")!, write: true)
+        if let h = FileHandle(forWritingAtPath: ofile.path) {
+            _ = try? h.seekToEnd()
+            try? h.write(contentsOf: Data((usageLine("m2", "2026-11-28T22:45:00.000Z", out: 2_000_000) + "\n").utf8))
+            try? h.close()
+        }
+        _ = refreshStats(parser: oneParser, root: oroot, file: ostats, now: parseStamp("2026-11-28T23:15:00.000Z")!, write: true)
+        check("statsOneParserAcrossMidnight", loadStats(ostats)["2026-11-28"]?.outTok == 3_000_000)
+        try? fm.removeItem(at: oroot)
 
         // Menu-bar ring window: the chosen window below the limit, the blocking one at it.
         let r1h = now.addingTimeInterval(3600), r3d = now.addingTimeInterval(3 * 86400)

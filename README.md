@@ -2,7 +2,8 @@
 
 A native macOS **menu-bar** app showing live Claude Code session status across every codebase —
 side-by-side cards with state, context-fill ring, and effort/cost. Reads `~/.claude` and the process
-list only. **No network, no API, no Apple Developer account.**
+list only, and writes one small file of its own, `~/.claude-vitals/stats.json` (daily totals, numbers
+only). **No network, no API, no Apple Developer account.**
 
 ---
 
@@ -13,6 +14,7 @@ list only. **No network, no API, no Apple Developer account.**
 cd claude-vitals
 swift run                # menu-bar app
 swift run ClaudeVitals --dump   # headless: print the snapshot and exit (data-layer test)
+swift run ClaudeVitals --stats  # headless: print the last 7 days' totals and exit (never writes)
 ```
 
 **Real app (bundled — enables notifications + launch-at-login):**
@@ -41,8 +43,9 @@ Requires only the Swift toolchain (Xcode Command Line Tools). Built/verified on 
   - repo name, git branch, model.
   - **Effort row** — ↑input ↓output tokens, cache, $cost, turns, tool-calls.
   - **Sub-agent chips** — a dot per running sub-agent + total.
+- **Last 7 days row** - under the usage bars: a bar per day, plus tokens and cost for the last 7 calendar days (all sessions on this Mac, sub-agents included). Hover for the breakdown.
 - **Footer** — icon buttons: Refresh, theme switch (Classic/Aurora), sound on/off, Quit.
-- **Right-click the menu-bar icon** — Launch at Login (bundled only), Quit.
+- **Right-click the menu-bar icon** - Launch at Login (bundled only), Show 7-Day Stats (off stops the scan and the writes), Quit.
 
 **Alerts** - when a session transitions running → waiting, needs permission, or failed (failed
 needs the plugin), a one-shot chime (always) + notification (bundled). Edge-triggered, so no repeated dinging.
@@ -91,6 +94,7 @@ Data sources, all verified:
 - **Effort/cost** - incremental byte-offset parse (only newly appended bytes each poll), each API
   message priced once at its own model's rate, 1-hour cache writes included.
 - **Sub-agents** — `<uuid>/subagents/agent-*.jsonl`; mtime < 10s ⇒ running.
+- **Last 7 days** - every transcript at all three depths (sessions, sub-agents, nested), bucketed by local day. Finished days are kept in `~/.claude-vitals/stats.json`, today is recounted on each scan, and `--stats` prints it.
 
 Refresh is event-driven: a file watcher on the transcripts and the session registry rebuilds within about a second of any write. A backstop poll catches what no write announces (time thresholds, a crashed process): **2s** while a session runs and no session is hook-driven, or while the popover is open, **15s** otherwise. Parsing runs off the main thread
 (a `Collector` actor); the UI publishes on the main actor.
@@ -121,12 +125,13 @@ Without the plugin the app falls back to watching the transcripts. Disable anyti
 
 | File | Responsibility |
 |---|---|
-| `Entry.swift` | `@main`; `--dump`/`--selfcheck` branches vs launching the GUI; sets `.accessory` (no Dock icon). |
+| `Entry.swift` | `@main`; `--dump`/`--stats`/`--selfcheck` branches vs launching the GUI; sets `.accessory` (no Dock icon). |
 | `App.swift` | `MenuBarExtra(.window)` scene + `AppDelegate`. |
 | `Models.swift` | Tolerant Codable transcript subset; `Dot`/`Block`/`Snapshot`/`Effort`. |
 | `SessionRegistry.swift` | Claude Code session registry: tolerant read, pid liveness + pid-reuse check, entry -> transcript. |
 | `Collector.swift` | Liveness (registry, pgrep/lsof fallback), candidate files, state/context/sub-agents, `buildSnapshot`, `Collector` actor. |
 | `TranscriptParser.swift` | Incremental effort cache (mtime+offset gated) + pricing. |
+| `Stats.swift` | Daily-totals file (`~/.claude-vitals/stats.json`), the 7-day refresh rule, `StatsCollector` actor. (`runStats`, behind `--stats`, lives in `Entry.swift`.) |
 | `Store.swift` | `@MainActor` observable store, file-watch-driven refresh loop with a backstop poll, running→waiting edge detection. |
 | `Views.swift` | Popover, header, session card, context ring, pulse dot, footer, menu-bar label. |
 | `Integrations.swift` | Notifications, chime, launch-at-login (all bundle-guarded). |
@@ -141,6 +146,6 @@ Without the plugin the app falls back to watching the transcripts. Disable anyti
   enough for notifications and launch-at-login on your own machine. Sharing with others would need
   notarization.
 - **Cost is an API list-price estimate** (not what a subscription is billed). A `~` marks a model
-  missing from the price table, and sub-agent transcripts are not included yet.
+  missing from the price table. The cards leave sub-agent transcripts out; the 7-day row includes them.
 - Built quality-checked: a multi-lens adversarial review pass fixed cache-invalidation,
   liveness-detection, animation-restart, and state-detection edge cases.
