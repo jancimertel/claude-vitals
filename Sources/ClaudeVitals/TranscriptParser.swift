@@ -47,7 +47,7 @@ func messageCost(model: String, usage u: Usage) -> (usd: Double, estimated: Bool
 }
 
 /// Holds a per-path byte-offset cache so each refresh only parses newly appended bytes.
-/// Must live inside the Collector actor (one instance, reused across refreshes).
+/// Not thread-safe: each owner (the cards' Collector, StatsCollector) keeps its own instance inside its actor, reused across refreshes.
 final class TranscriptParser {
     private var cache: [String: Effort] = [:]
     let calendar: Calendar
@@ -60,6 +60,11 @@ final class TranscriptParser {
 
     /// `ok` is false when the file could not be opened or read; nothing is cached then, so the next call retries.
     func read(path: String) -> (effort: Effort, ok: Bool) {
+        // readToEnd() buffers are autoreleased; without a pool a cold scan holds every file until it returns.
+        autoreleasepool { readFile(path) }
+    }
+
+    private func readFile(_ path: String) -> (effort: Effort, ok: Bool) {
         let size = fileSize(path)
         let m = mtime(path) ?? .distantPast
         var e = cache[path] ?? .zero
