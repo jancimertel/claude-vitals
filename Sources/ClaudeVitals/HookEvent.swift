@@ -65,14 +65,17 @@ struct HookStatus: Sendable {
     var toolName: String?
     var alive: Bool
     var at: Date
+    /// agent_id -> receipt time of its SubagentStart, until its SubagentStop (see `countSubagents`).
+    var subagents: [String: Date] = [:]
 }
 
 /// Fold one event into the running per-session status. Numbers (tokens/ctx/cost) are NOT tracked here;
-/// they come from the transcript. Subagent events carry no state change - they exist only to trigger an
-/// immediate re-parse (which recomputes the file-based subagent count) at the call site. Returns nil when
+/// they come from the transcript. Subagent events never change dot/state; with an agent_id they maintain
+/// `subagents` (the hook-tracked set, kept across the parent's Stop because background subagents outlive
+/// it, cleared by SessionEnd and a non-compact SessionStart) and they always trigger an immediate re-parse at the call site. Returns nil when
 /// a stateless event arrives with no prior status: there is nothing real to refresh, and minting a
 /// fabricated "idle" would stick under confirmed liveness. Falls through (refresh `at` only): untyped or
-/// other-typed Notification, subagent StopFailure, ungated compaction events, SubagentStart/Stop, unknown.
+/// other-typed Notification, subagent StopFailure, ungated compaction events, SubagentStart/Stop without agent_id, unknown.
 /// Known ceiling: a cancelled or failed manual /compact sends no PostCompact, so "compacting" stays until the
 /// next hook event; it counts as running, so a guarded idle_prompt clears it after about 60s.
 func applyHookEvent(_ prev: HookStatus?, _ e: HookEvent, at now: Date) -> HookStatus? {
@@ -81,7 +84,8 @@ func applyHookEvent(_ prev: HookStatus?, _ e: HookEvent, at now: Date) -> HookSt
     switch e.event {
     // A compact SessionStart lands mid-turn; treating it as a fresh session would flash a false "finished".
     case "SessionStart" where e.source != "compact": s.alive = true;  s.dot = .waiting; s.state = "waiting prompt"; s.toolName = nil
-    case "SessionEnd":        s.alive = false; s.dot = .ended;            s.state = "ended";          s.toolName = nil
+                              s.subagents = [:]   // a fresh process (e.g. --resume after a crash) owns none of the old ones
+    case "SessionEnd":        s.alive = false; s.dot = .ended;            s.state = "ended";          s.toolName = nil; s.subagents = [:]
     case "UserPromptSubmit":  s.dot = .runningModel; s.state = "running model"; s.toolName = nil
     case "PreToolUse":        s.dot = .runningTool;  s.state = "running \(e.tool_name ?? "tool")"; s.toolName = e.tool_name
     // An interrupt (Esc) ends the turn and no Stop follows, so go to waiting rather than stick on "running model".
@@ -90,6 +94,13 @@ func applyHookEvent(_ prev: HookStatus?, _ e: HookEvent, at now: Date) -> HookSt
     case "PostToolUse", "PostToolUseFailure", "PermissionDenied":
                               s.dot = .runningModel; s.state = "running model"; s.toolName = nil
     case "PermissionRequest": s.dot = .waitingPermission; s.state = "needs permission"; s.toolName = e.tool_name
+    // Never mint a status from these: with no prior one return nil, like the default path.
+    case "SubagentStart" where e.agent_id != nil:
+        guard prev != nil else { return nil }
+        s.subagents[e.agent_id!] = now
+    case "SubagentStop" where e.agent_id != nil:
+        guard prev != nil else { return nil }
+        s.subagents[e.agent_id!] = nil
     case "Stop":              s.dot = .waiting;      s.state = "waiting prompt"; s.toolName = nil
     // Subagent events carry the parent's session_id, so a subagent API error must not fail the parent.
     case "StopFailure" where e.agent_id == nil:

@@ -8,6 +8,10 @@ let PROJ = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponen
 let RECENT_WINDOW: TimeInterval = 3 * 60
 let LIVE_FILE_S: TimeInterval = 5
 let SUBAGENT_LIVE_S: TimeInterval = 10
+/// ponytail: ceiling on how long a hook-tracked subagent may stay silent and still count as running. A lost
+/// or reordered SubagentStop would otherwise keep a session "busy" forever (and the usage fetch running).
+/// Upgrade path: pair Start with a liveness probe if a legitimate subagent ever stays silent longer.
+let SUBAGENT_HOOK_MAX_S: TimeInterval = 15 * 60
 let TAIL_BYTES = 256 * 1024
 let HEAD_BYTES = 64 * 1024
 
@@ -211,17 +215,28 @@ func deriveContext(_ lines: [Line]) -> (ctx: Int, limit: Int, model: String) {
     return (postTokens ?? 0, 200_000, "?")
 }
 
-func deriveSubagents(_ sessionFile: String) -> (total: Int, running: Int) {
+/// Union of hook-tracked ids and recently written files, never a switch: after an app restart or a lost
+/// Start the hook set is empty and the file rule must still work. `files` is agent_id -> transcript mtime.
+/// Total is never below running (a hook id may have no top-level file yet, or be a workflow agent).
+func countSubagents(files: [String: Date], hookAgents: [String: Date], now: Date) -> (total: Int, running: Int) {
+    let fresh = files.filter { now.timeIntervalSince($0.value) < SUBAGENT_LIVE_S }.keys
+    let hooked = hookAgents.filter { now.timeIntervalSince(max($0.value, files[$0.key] ?? $0.value)) < SUBAGENT_HOOK_MAX_S }.keys
+    let running = Set(fresh).union(hooked)
+    return (running.union(files.keys).count, running.count)
+}
+
+func deriveSubagents(_ sessionFile: String, hookAgents: [String: Date] = [:], now: Date = Date()) -> (total: Int, running: Int) {
     let url = URL(fileURLWithPath: sessionFile)
     let stem = url.deletingPathExtension().lastPathComponent
     let dir = url.deletingLastPathComponent().appendingPathComponent(stem).appendingPathComponent("subagents")
-    guard let files = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else {
-        return (0, 0)
+    let listed = (try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []
+    var files: [String: Date] = [:]
+    for u in listed where u.pathExtension == "jsonl" {
+        var id = u.deletingPathExtension().lastPathComponent
+        if id.hasPrefix("agent-") { id.removeFirst(6) }
+        files[id] = mtime(u.path) ?? .distantPast
     }
-    let jsonls = files.filter { $0.pathExtension == "jsonl" }
-    let now = Date()
-    let running = jsonls.filter { (mtime($0.path).map { now.timeIntervalSince($0) < SUBAGENT_LIVE_S }) ?? false }.count
-    return (jsonls.count, running)
+    return countSubagents(files: files, hookAgents: hookAgents, now: now)
 }
 
 /// FALLBACK ONLY (see `liveness`): the process scan knows which repos have a live agent but not which
@@ -398,11 +413,15 @@ func buildSnapshot(parser: TranscriptParser, cache: CollectorCache,
         let lastActive = ps.stampedAt.map { min($0, m) } ?? m
         let age = now.timeIntervalSince(lastActive)
         let (headCwd, branch) = headMetaCached(f, cache: cache)
-        let (subsTotal, subsRunning) = deriveSubagents(f)
-        let e = parser.effort(path: f)
-
         let sessionId = URL(fileURLWithPath: f).deletingPathExtension().lastPathComponent
         let heuristicIsLive = activeFiles.contains(f)
+        // Subagents run inside the parent process: a session that is no longer live (killed, SessionEnd lost)
+        // has none, so its hook-tracked ids must not keep it "busy" while the ended card lingers. The registry
+        // lists idle-at-prompt sessions too (the background-subagent case); on the process-scan fallback only the
+        // newest transcript per repo is live, so other sessions there keep the plain 10s file rule.
+        let (subsTotal, subsRunning) = deriveSubagents(f, hookAgents: heuristicIsLive ? hooks[sessionId]?.subagents ?? [:] : [:], now: now)
+        let e = parser.effort(path: f)
+
         let dirName = URL(fileURLWithPath: f).deletingLastPathComponent().lastPathComponent
         let liveMatch = live.first { encodeRepo($0.key) == dirName }
         let cwd = headCwd.isEmpty ? (liveMatch?.key ?? "") : headCwd
