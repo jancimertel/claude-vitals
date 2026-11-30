@@ -72,7 +72,7 @@ struct HookStatus: Sendable {
 /// Fold one event into the running per-session status. Numbers (tokens/ctx/cost) are NOT tracked here;
 /// they come from the transcript. Subagent events never change dot/state; with an agent_id they maintain
 /// `subagents` (the hook-tracked set, kept across the parent's Stop because background subagents outlive
-/// it, cleared by SessionEnd) and they always trigger an immediate re-parse at the call site. Returns nil when
+/// it, cleared by SessionEnd and a non-compact SessionStart) and they always trigger an immediate re-parse at the call site. Returns nil when
 /// a stateless event arrives with no prior status: there is nothing real to refresh, and minting a
 /// fabricated "idle" would stick under confirmed liveness. Falls through (refresh `at` only): untyped or
 /// other-typed Notification, subagent StopFailure, ungated compaction events, SubagentStart/Stop without agent_id, unknown.
@@ -84,6 +84,7 @@ func applyHookEvent(_ prev: HookStatus?, _ e: HookEvent, at now: Date) -> HookSt
     switch e.event {
     // A compact SessionStart lands mid-turn; treating it as a fresh session would flash a false "finished".
     case "SessionStart" where e.source != "compact": s.alive = true;  s.dot = .waiting; s.state = "waiting prompt"; s.toolName = nil
+                              s.subagents = [:]   // a fresh process (e.g. --resume after a crash) owns none of the old ones
     case "SessionEnd":        s.alive = false; s.dot = .ended;            s.state = "ended";          s.toolName = nil; s.subagents = [:]
     case "UserPromptSubmit":  s.dot = .runningModel; s.state = "running model"; s.toolName = nil
     case "PreToolUse":        s.dot = .runningTool;  s.state = "running \(e.tool_name ?? "tool")"; s.toolName = e.tool_name

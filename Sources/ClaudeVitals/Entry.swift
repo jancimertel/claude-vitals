@@ -422,6 +422,9 @@ struct Entry {
         let sNoId = applyHookEvent(sa0, HookEvent(event: "SubagentStart", session_id: "s"), at: now)
         check("subagentStartNoIdIgnored", sNoId?.subagents.isEmpty == true && sNoId?.dot == .runningModel)
         check("sessionEndClearsSubagents", applyHookEvent(sStart, HookEvent(event: "SessionEnd", session_id: "s"), at: now)?.subagents.isEmpty == true)
+        check("parentStopKeepsSubagents", applyHookEvent(sStart, HookEvent(event: "Stop", session_id: "s"), at: now)?.subagents["a1"] == now)
+        check("sessionStartClearsSubagents", applyHookEvent(sStart, HookEvent(event: "SessionStart", session_id: "s", source: "resume"), at: now)?.subagents.isEmpty == true)
+        check("compactSessionStartKeepsSubagents", applyHookEvent(sStart, HookEvent(event: "SessionStart", session_id: "s", source: "compact"), at: now)?.subagents["a1"] == now)
 
         func ago(_ s: TimeInterval) -> Date { now.addingTimeInterval(-s) }
         let capS = SUBAGENT_HOOK_MAX_S

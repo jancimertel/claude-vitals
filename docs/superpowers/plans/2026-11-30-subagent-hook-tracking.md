@@ -8,7 +8,7 @@
 
 **Architecture:** `HookStatus` keeps the set of subagents started by `SubagentStart` and not yet stopped. The subagent count becomes the UNION of (a) hook-tracked ids and (b) ids whose `agent-<id>.jsonl` was written in the last 10s. The two sources are combined, never switched between: after an app restart or a lost Start event the hook set is empty, and the file rule must still work.
 
-**Deliberately not done:** the issue's "run the directory scan only when the directory's mtime changed". The 10s rule depends on time passing, so caching on dir mtime would freeze the fallback count.
+**Deliberately not done:** the issue's "run the directory scan only when the directory's mtime changed". Caching the count on dir mtime would freeze the 10s rule, which depends on time passing; caching only the listing would be valid but saves one `readdir` per session per tick, not worth the state.
 
 ## Verified facts (Claude Code 2.1.210 binary)
 

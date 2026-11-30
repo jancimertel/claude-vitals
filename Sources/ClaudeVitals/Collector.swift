@@ -414,10 +414,14 @@ func buildSnapshot(parser: TranscriptParser, cache: CollectorCache,
         let age = now.timeIntervalSince(lastActive)
         let (headCwd, branch) = headMetaCached(f, cache: cache)
         let sessionId = URL(fileURLWithPath: f).deletingPathExtension().lastPathComponent
-        let (subsTotal, subsRunning) = deriveSubagents(f, hookAgents: hooks[sessionId]?.subagents ?? [:], now: now)
+        let heuristicIsLive = activeFiles.contains(f)
+        // Subagents run inside the parent process: a session that is no longer live (killed, SessionEnd lost)
+        // has none, so its hook-tracked ids must not keep it "busy" while the ended card lingers. The registry
+        // lists idle-at-prompt sessions too (the background-subagent case); on the process-scan fallback only the
+        // newest transcript per repo is live, so other sessions there keep the plain 10s file rule.
+        let (subsTotal, subsRunning) = deriveSubagents(f, hookAgents: heuristicIsLive ? hooks[sessionId]?.subagents ?? [:] : [:], now: now)
         let e = parser.effort(path: f)
 
-        let heuristicIsLive = activeFiles.contains(f)
         let dirName = URL(fileURLWithPath: f).deletingLastPathComponent().lastPathComponent
         let liveMatch = live.first { encodeRepo($0.key) == dirName }
         let cwd = headCwd.isEmpty ? (liveMatch?.key ?? "") : headCwd
