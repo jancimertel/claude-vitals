@@ -409,6 +409,33 @@ struct Entry {
         check("menuSourceGarbageIsFiveHour", MenuSource.saved == .fiveHour)
         UserDefaults.standard.removeObject(forKey: "menuSource")
 
+        // Subagent hook tracking.
+        let sa0 = hook(.runningModel, "running model", at: -1)
+        let sStart = applyHookEvent(sa0, HookEvent(event: "SubagentStart", session_id: "s", agent_id: "a1"), at: now)
+        check("subagentStartRecordsId", sStart?.subagents["a1"] == now && sStart?.dot == .runningModel && sStart?.state == "running model")
+        let sTwice = applyHookEvent(sStart, HookEvent(event: "SubagentStart", session_id: "s", agent_id: "a1"), at: now)
+        check("subagentStartTwiceKeepsOne", sTwice?.subagents.count == 1)
+        let sStop = applyHookEvent(sTwice, HookEvent(event: "SubagentStop", session_id: "s", agent_id: "a1"), at: now)
+        check("subagentStopRemoves", sStop?.subagents.isEmpty == true)
+        check("subagentStopUnknownHarmless", applyHookEvent(sStop, HookEvent(event: "SubagentStop", session_id: "s", agent_id: "zz"), at: now)?.subagents.isEmpty == true)
+        check("subagentStartNoPrevIsNil", applyHookEvent(nil, HookEvent(event: "SubagentStart", session_id: "s", agent_id: "a1"), at: now) == nil)
+        let sNoId = applyHookEvent(sa0, HookEvent(event: "SubagentStart", session_id: "s"), at: now)
+        check("subagentStartNoIdIgnored", sNoId?.subagents.isEmpty == true && sNoId?.dot == .runningModel)
+        check("sessionEndClearsSubagents", applyHookEvent(sStart, HookEvent(event: "SessionEnd", session_id: "s"), at: now)?.subagents.isEmpty == true)
+
+        func ago(_ s: TimeInterval) -> Date { now.addingTimeInterval(-s) }
+        let capS = SUBAGENT_HOOK_MAX_S
+        let c1 = countSubagents(files: ["a": ago(60)], hookAgents: ["a": ago(120)], now: now)
+        check("countStaleFileHookedRuns", c1.running == 1 && c1.total == 1)
+        let c2 = countSubagents(files: ["b": ago(2)], hookAgents: [:], now: now)
+        check("countFreshFileUntrackedRuns", c2.running == 1 && c2.total == 1)
+        let c3 = countSubagents(files: ["c": ago(capS + 60)], hookAgents: ["c": ago(capS + 120)], now: now)
+        check("countHookedPastCapDrops", c3.running == 0 && c3.total == 1)
+        let c4 = countSubagents(files: ["d": ago(300)], hookAgents: ["d": ago(capS + 120)], now: now)
+        check("countOldStartRecentFileRuns", c4.running == 1)
+        let c5 = countSubagents(files: [:], hookAgents: ["e": ago(30)], now: now)
+        check("countHookedNoFileTotalCoversRunning", c5.running == 1 && c5.total >= c5.running)
+
         exit(0)
     }
 

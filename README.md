@@ -93,7 +93,7 @@ Data sources, all verified:
 - **Context %** - latest real `usage` line (API-error placeholder lines skipped), or the post-compaction size right after a compaction (approximate until the next reply, since it leaves out the system prompt and tool definitions); `input + cache_read + cache_creation` ÷ window (200k, or 1M).
 - **Effort/cost** - incremental byte-offset parse (only newly appended bytes each poll), each API
   message priced once at its own model's rate, 1-hour cache writes included.
-- **Sub-agents** — `<uuid>/subagents/agent-*.jsonl`; mtime < 10s ⇒ running.
+- **Sub-agents** - `<uuid>/subagents/agent-*.jsonl`; mtime < 10s ⇒ running. With the plugin installed a sub-agent also counts from `SubagentStart` until `SubagentStop` (capped at 15 min of silence).
 - **Last 7 days** - every transcript at all three depths (sessions, sub-agents, nested), bucketed by local day. Finished days are kept in `~/.claude-vitals/stats.json`, today is recounted on each scan, and `--stats` prints it.
 
 Refresh is event-driven: a file watcher on the transcripts and the session registry rebuilds within about a second of any write. A backstop poll catches what no write announces (time thresholds, a crashed process): **2s** while a session runs and no session is hook-driven, or while the popover is open, **15s** otherwise. Parsing runs off the main thread
