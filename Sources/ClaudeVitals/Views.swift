@@ -254,31 +254,76 @@ struct UsageStripView: View {
 
 /// One line under the usage strip: tokens and cost for the last 7 calendar days, with a bar per day.
 /// Drawn at full height with placeholders while `stats` is nil, so the popover doesn't jump.
+/// The hovered day bar's tooltip. The bar publishes it and the popover draws it over everything,
+/// so it floats over the cards below the row instead of covering the row or sliding under the grid.
+struct StatsTip {
+    let anchor: Anchor<CGRect>
+    let date, usage: String
+}
+
+struct StatsTipKey: PreferenceKey {
+    static var defaultValue: StatsTip? { nil }
+    static func reduce(value: inout StatsTip?, nextValue: () -> StatsTip?) { value = value ?? nextValue() }
+}
+
+struct StatsTipView: View {
+    let tip: StatsTip
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text(tip.date).foregroundStyle(Theme.textSecondary)
+            Text(tip.usage).foregroundStyle(Theme.textPrimary)
+        }
+        .font(.system(size: 10)).monospacedDigit()
+        .padding(.horizontal, 6).padding(.vertical, 3)
+        .background(Theme.card, in: RoundedRectangle(cornerRadius: 4))
+        .overlay(RoundedRectangle(cornerRadius: 4).stroke(Theme.hairline, lineWidth: 1))
+        .shadow(color: .black.opacity(0.35), radius: 6, y: 2)
+        .fixedSize()
+    }
+}
+
 struct StatsRowView: View {
     let stats: WeekStats?
     var narrow = false
+    @State private var hovered: Int?                    // index of the day bar under the pointer
+    @Environment(\.popoverVisible) private var visible
+
+    private func dayLabel(_ d: StatDay) -> (date: String, usage: String) {
+        (d.date.formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated)),
+         "\(human(d.totals.inTok + d.totals.outTok)) tok · " + usd(d.totals.cost, estimated: d.totals.estimated))
+    }
 
     var body: some View {
         let peak = stats?.days.map(\.totals.cost).max() ?? 0
         HStack(spacing: 8) {
             Text(narrow ? "7 DAYS" : "LAST 7 DAYS").font(.system(size: 9)).tracking(0.4)
                 .foregroundStyle(Theme.textTertiary).fixedSize()
-            HStack(alignment: .bottom, spacing: 2) {
+            HStack(alignment: .bottom, spacing: 0) {
                 if let stats {
-                    ForEach(stats.days) { d in
+                    ForEach(Array(stats.days.enumerated()), id: \.element.id) { i, d in
                         let cost = d.totals.cost
+                        // Today (the last bar) and the hovered one in full color, the rest muted.
+                        let lit = i == stats.days.count - 1 || i == hovered
                         RoundedRectangle(cornerRadius: 1)
                             .fill(cost > 0 ? Theme.accent : Theme.hairline)
+                            .saturation(lit ? 1 : 0.35).opacity(lit ? 1 : 0.7)
                             .frame(width: 4, height: cost > 0 ? max(2, 14 * cost / peak) : 2)
-                            .frame(width: 4, height: 14, alignment: .bottom)      // easier to hover than a 2pt bar
+                            .frame(width: 6, height: 14, alignment: .bottom)  // gapless hover targets, even for a 2pt bar
                             .contentShape(Rectangle())
-                            .help("\(d.date.formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated))): "
-                                  + "\(human(d.totals.inTok + d.totals.outTok)) tok, "
-                                  + usd(cost, estimated: d.totals.estimated))
+                            .onHover { inside in
+                                if inside { hovered = i } else if hovered == i { hovered = nil }
+                            }
+                            .accessibilityLabel(dayLabel(d).date + ", " + dayLabel(d).usage)
+                            .anchorPreference(key: StatsTipKey.self, value: .bounds) { a in
+                                guard i == hovered else { return nil }
+                                let l = dayLabel(d)
+                                return StatsTip(anchor: a, date: l.date, usage: l.usage)
+                            }
                     }
                 } else {
                     ForEach(0..<7, id: \.self) { _ in
-                        RoundedRectangle(cornerRadius: 1).fill(Theme.hairline).frame(width: 4, height: 2)
+                        RoundedRectangle(cornerRadius: 1).fill(Theme.hairline).frame(width: 4, height: 2).frame(width: 6)
                     }
                 }
             }
@@ -303,6 +348,7 @@ struct StatsRowView: View {
         .padding(.horizontal, 24)
         .frame(height: 32)
         .background(Theme.scrim)
+        .onChange(of: visible) { hovered = nil }        // closing under the pointer sends no hover-out
     }
 }
 
@@ -353,6 +399,15 @@ struct PopoverView: View {
 
             Divider().overlay(Theme.hairline)
             FooterView(store: store)
+        }
+        .overlayPreferenceValue(StatsTipKey.self) { tip in
+            if let tip {
+                GeometryReader { p in
+                    let bar = p[tip.anchor]
+                    StatsTipView(tip: tip).offset(x: bar.minX - 4, y: bar.maxY + 6)   // floats below the bar
+                }
+                .allowsHitTesting(false)                // or it would steal the bar's hover and flicker
+            }
         }
         .id(store.theme)                               // rebuild so every child picks up the new Theme colors
         .frame(width: CGFloat(cols) * 264 + CGFloat(cols - 1) * 10 + 24)
